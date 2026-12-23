@@ -1,9 +1,8 @@
-// Input handling: keyboard movement + mouse aim/shoot.
+// Keyboard input: A/D or arrows to move, Space or click to fire, R to restart.
 export class Input {
-  constructor(canvas) {
+  constructor() {
     this.keys = new Set();
-    this.mouse = { x: 0, y: 0, down: false };
-    this._toWorld = null; // set by main to convert screen -> world coords
+    this.mouseDown = false;
 
     window.addEventListener('keydown', (e) => {
       this.keys.add(e.code);
@@ -12,27 +11,18 @@ export class Input {
       }
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-
-    canvas.addEventListener('mousemove', (e) => {
-      const rect = canvas.getBoundingClientRect();
-      this.mouse.x = e.clientX - rect.left;
-      this.mouse.y = e.clientY - rect.top;
-    });
-    canvas.addEventListener('mousedown', () => { this.mouse.down = true; });
-    window.addEventListener('mouseup', () => { this.mouse.down = false; });
+    window.addEventListener('mousedown', () => { this.mouseDown = true; });
+    window.addEventListener('mouseup', () => { this.mouseDown = false; });
   }
 
-  moveVector() {
-    let x = 0, y = 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) y -= 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) y += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) x -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) x += 1;
-    if (x !== 0 && y !== 0) { x *= Math.SQRT1_2; y *= Math.SQRT1_2; }
-    return { x, y };
+  // -1 = left, 0 = none, 1 = right
+  moveAxis() {
+    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
+    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight');
+    return (right ? 1 : 0) - (left ? 1 : 0);
   }
 
-  aimWorld() {
-    return this._toWorld(this.mouse.x, this.mouse.y);
+  shooting() {
+    return this.keys.has('Space') || this.mouseDown;
   }
 }

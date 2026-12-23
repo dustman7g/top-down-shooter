@@ -1,188 +1,210 @@
 import { Input } from './input.js';
-import { Player, Enemy, Bullet } from './entities.js';
+import { Bullet, Player, AlienSwarm, Shield } from './entities.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
-const WORLD_W = 1600;
-const WORLD_H = 1200;
-
-let scale = 1, offsetX = 0, offsetY = 0;
+let W = 0, H = 0;
 function resize() {
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
-  scale = Math.min(canvas.width / WORLD_W, canvas.height / WORLD_H);
-  offsetX = (canvas.width - WORLD_W * scale) / 2;
-  offsetY = (canvas.height - WORLD_H * scale) / 2;
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
 }
 window.addEventListener('resize', resize);
 resize();
 
-const input = new Input(canvas);
-// Convert screen coords to world coords for aiming.
-input._toWorld = (sx, sy) => ({
-  x: (sx - offsetX) / scale,
-  y: (sy - offsetY) / scale,
-});
+const input = new Input();
 
-let player, bullets, enemies, particles, score, wave, gameOver, shake;
+let player, swarm, shields, pBullets, eBullets, particles, stars;
+let score, wave, hiScore, gameOver, waveTimer, banner;
+
+hiScore = parseInt(localStorage.getItem('si-hiscore') || '0', 10);
 
 function reset() {
-  player = new Player(WORLD_W / 2, WORLD_H / 2);
-  bullets = [];
-  enemies = [];
+  player = new Player(W, H);
+  wave = 1;
+  swarm = new AlienSwarm(W, wave);
+  shields = [0.18, 0.38, 0.62, 0.82].map((f) => new Shield(W * f - 60, H * 0.68));
+  pBullets = [];
+  eBullets = [];
   particles = [];
   score = 0;
-  wave = 0;
   gameOver = false;
-  shake = 0;
-  nextWaveTimer = 2;
-}
+  waveTimer = 0;
+  banner = `WAVE ${wave}`;
 
-let nextWaveTimer;
-reset();
-
-const ENEMY_SCORES = { chaser: 10, speeder: 15, tank: 30 };
-
-function spawnWave() {
-  wave++;
-  const count = 4 + wave * 2;
-  const types = ['chaser'];
-  if (wave >= 2) types.push('speeder');
-  if (wave >= 3) types.push('tank');
-
-  for (let i = 0; i < count; i++) {
-    const type = types[Math.floor(Math.random() * types.length)];
-    // Spawn on a random edge, away from the player.
-    let x, y, tries = 0;
-    do {
-      const edge = Math.floor(Math.random() * 4);
-      const margin = 40;
-      if (edge === 0) { x = margin; y = Math.random() * WORLD_H; }
-      else if (edge === 1) { x = WORLD_W - margin; y = Math.random() * WORLD_H; }
-      else if (edge === 2) { x = Math.random() * WORLD_W; y = margin; }
-      else { x = Math.random() * WORLD_W; y = WORLD_H - margin; }
-      tries++;
-    } while (Math.hypot(x - player.x, y - player.y) < 400 && tries < 20);
-    enemies.push(new Enemy(type, x, y));
+  // Starfield
+  stars = [];
+  for (let i = 0; i < 140; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      s: Math.random() * 2 + 0.5,
+      v: 10 + Math.random() * 30,
+    });
   }
 }
+reset();
 
-function burst(x, y, color, n = 12) {
+function burst(x, y, color, n = 14) {
   for (let i = 0; i < n; i++) {
     const a = Math.random() * Math.PI * 2;
-    const s = 60 + Math.random() * 160;
+    const s = 60 + Math.random() * 180;
     particles.push({
       x, y,
       vx: Math.cos(a) * s,
       vy: Math.sin(a) * s,
-      life: 0.4 + Math.random() * 0.3,
+      life: 0.35 + Math.random() * 0.3,
       color,
-      radius: 2 + Math.random() * 3,
+      radius: 1.5 + Math.random() * 2.5,
     });
   }
 }
 
-function circleHit(a, b) {
-  const dx = a.x - b.x, dy = a.y - b.y;
-  const r = a.radius + b.radius;
-  return dx * dx + dy * dy < r * r;
+function shieldHit(b) {
+  for (const s of shields) {
+    if (b.x > s.x - 4 && b.x < s.x + s.w + 4 &&
+        b.y > s.y - 4 && b.y < s.y + s.h + 4) {
+      if (s.damageAt(b.x, b.y)) {
+        b.dead = true;
+        burst(b.x, b.y, '#2ecc71', 5);
+        return;
+      }
+    }
+  }
 }
 
-function update(dt) {
+function loseLife() {
+  player.hit();
+  burst(player.x, player.y, '#3dff73', 24);
+  if (!player.alive) {
+    gameOver = true;
+    if (score > hiScore) {
+      hiScore = score;
+      localStorage.setItem('si-hiscore', String(hiScore));
+    }
+  } else {
+    // Clear enemy bullets on death — classic mercy rule.
+    eBullets = [];
+    player.x = W / 2;
+  }
+}
+
+function update(dt, time) {
+  // Stars always drift.
+  for (const st of stars) {
+    st.y += st.v * dt;
+    if (st.y > H) { st.y = -2; st.x = Math.random() * W; }
+  }
+  for (const p of particles) {
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= 0.9; p.vy *= 0.9;
+    p.life -= dt;
+  }
+  particles = particles.filter((p) => p.life > 0);
+
   if (gameOver) {
     if (input.keys.has('KeyR')) reset();
     return;
   }
 
-  player.update(dt, input, WORLD_W, WORLD_H);
-  player.tryShoot(input, bullets);
+  player.update(dt, input);
+  if (input.shooting()) player.tryFire(pBullets);
 
-  for (const b of bullets) b.update(dt);
-  for (const e of enemies) e.update(dt, player, bullets, WORLD_W, WORLD_H);
-  for (const p of particles) {
-    p.x += p.vx * dt; p.y += p.vy * dt;
-    p.vx *= 0.92; p.vy *= 0.92;
-    p.life -= dt;
-  }
+  swarm.update(dt);
+  for (const b of swarm.shots) eBullets.push(b);
+  swarm.shots.length = 0;
 
-  // Bullet collisions
-  for (const b of bullets) {
+  for (const b of pBullets) b.update(dt);
+  for (const b of eBullets) b.update(dt);
+
+  // Player bullets: shields -> aliens.
+  for (const b of pBullets) {
     if (b.dead) continue;
-    if (b.owner === 'player') {
-      for (const e of enemies) {
-        if (!e.dead && circleHit(b, e)) {
-          e.hp -= b.damage;
-          e.hitFlash = 0.08;
-          burst(b.x, b.y, '#ffe066', 4);
-          b.dead = true;
-          break;
-        }
-      }
-    } else if (!player.dead && circleHit(b, player)) {
-      player.hp -= b.damage;
+    shieldHit(b);
+    if (b.dead) continue;
+    const a = swarm.hitTest(b.x, b.y);
+    if (a) {
       b.dead = true;
-      burst(b.x, b.y, '#ff80ab', 6);
-      shake = 6;
+      swarm.kill(a);
+      score += a.points;
+      burst(b.x, b.y, '#7CFC00', 8);
     }
   }
 
-  // Enemy death / player contact damage
-  for (const e of enemies) {
-    if (e.dead) continue;
-    if (e.hp <= 0) {
-      e.dead = true;
-      score += ENEMY_SCORES[e.type];
-      burst(e.x, e.y, e.color, 18);
-      continue;
-    }
-    if (!player.dead && circleHit(e, player)) {
-      player.hp -= e.damage;
-      e.hp -= e.hp; // kamikaze-style contact: enemy dies too
-      burst(e.x, e.y, e.color, 14);
-      shake = 8;
+  // Enemy bullets: shields -> player.
+  for (const b of eBullets) {
+    if (b.dead) continue;
+    shieldHit(b);
+    if (b.dead) continue;
+    if (player.alive && player.invuln <= 0 &&
+        Math.abs(b.x - player.x) < player.shipW / 2 &&
+        Math.abs(b.y - player.y) < player.shipH / 2) {
+      b.dead = true;
+      loseLife();
     }
   }
 
-  bullets = bullets.filter((b) => !b.dead);
-  enemies = enemies.filter((e) => !e.dead);
-  particles = particles.filter((p) => p.life > 0);
-
-  // Waves
-  nextWaveTimer -= dt;
-  if (nextWaveTimer <= 0) {
-    if (enemies.length === 0) {
-      spawnWave();
-      nextWaveTimer = 3;
-    } else {
-      nextWaveTimer = 0.5;
+  // Aliens erode shields they march through.
+  for (const a of swarm.aliens) {
+    if (!a.alive) continue;
+    for (const s of shields) {
+      if (a.x + 20 > s.x && a.x - 20 < s.x + s.w &&
+          a.y + 12 > s.y && a.y - 12 < s.y + s.h) {
+        s.erodeRect(a.x, a.y, 34, 20);
+      }
     }
   }
 
-  if (player.hp <= 0 && !player.dead) {
-    player.dead = true;
+  pBullets = pBullets.filter((b) => !b.dead);
+  eBullets = eBullets.filter((b) => !b.dead);
+
+  // Wave cleared -> next wave, slightly faster and lower.
+  if (swarm.alive === 0) {
+    waveTimer += dt;
+    if (waveTimer === dt) banner = `WAVE ${wave + 1}`;
+    if (waveTimer > 1.6) {
+      wave++;
+      swarm = new AlienSwarm(W, wave);
+      // nudge formation down a bit each wave (cap it)
+      const drop = Math.min(60, (wave - 1) * 15);
+      for (const a of swarm.aliens) a.y += drop;
+      waveTimer = 0;
+    }
+  } else {
+    waveTimer = 0;
+  }
+
+  // Aliens reach the bottom -> game over.
+  if (swarm.breached(player.y)) {
     gameOver = true;
-    burst(player.x, player.y, '#4da3ff', 30);
+    if (score > hiScore) {
+      hiScore = score;
+      localStorage.setItem('si-hiscore', String(hiScore));
+    }
   }
-
-  shake = Math.max(0, shake - dt * 30);
 }
 
-function drawWorld() {
-  // background grid
-  ctx.fillStyle = '#1a1d24';
-  ctx.fillRect(0, 0, WORLD_W, WORLD_H);
-  ctx.strokeStyle = '#262b36';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = 0; x <= WORLD_W; x += 80) { ctx.moveTo(x, 0); ctx.lineTo(x, WORLD_H); }
-  for (let y = 0; y <= WORLD_H; y += 80) { ctx.moveTo(0, y); ctx.lineTo(WORLD_W, y); }
-  ctx.stroke();
+function draw(time) {
+  ctx.fillStyle = '#05060a';
+  ctx.fillRect(0, 0, W, H);
 
-  // border
-  ctx.strokeStyle = '#3a4152';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(2, 2, WORLD_W - 4, WORLD_H - 4);
+  // stars
+  for (const st of stars) {
+    ctx.fillStyle = '#cfd8dc';
+    ctx.fillRect(st.x, st.y, st.s, st.s);
+  }
+
+  // ground line
+  ctx.fillStyle = '#1b5e20';
+  ctx.fillRect(0, H - 30, W, 30);
+  ctx.fillStyle = '#2ecc71';
+  ctx.fillRect(0, H - 30, W, 3);
+
+  for (const s of shields) s.draw(ctx);
+  swarm.draw(ctx, time);
+  for (const b of pBullets) b.draw(ctx);
+  for (const b of eBullets) { b.color = '#ff5252'; b.draw(ctx); }
+  player.draw(ctx, time);
 
   for (const p of particles) {
     ctx.globalAlpha = Math.min(1, p.life * 2.5);
@@ -193,64 +215,68 @@ function drawWorld() {
   }
   ctx.globalAlpha = 1;
 
-  for (const e of enemies) e.draw(ctx);
-  for (const b of bullets) b.draw(ctx);
-  player.draw(ctx);
+  drawHUD(time);
 }
 
-function drawHUD() {
-  // health bar
-  const bw = 240, bh = 18;
-  const bx = 20, by = 20;
-  ctx.fillStyle = '#0009';
-  ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
-  ctx.fillStyle = '#333';
-  ctx.fillRect(bx, by, bw, bh);
-  const pct = Math.max(0, player.hp / player.maxHp);
-  ctx.fillStyle = pct > 0.5 ? '#7CFC00' : pct > 0.25 ? '#ffd54f' : '#ff5252';
-  ctx.fillRect(bx, by, bw * pct, bh);
-
+function drawHUD(time) {
   ctx.fillStyle = '#fff';
   ctx.font = '16px monospace';
-  ctx.fillText(`HP ${Math.max(0, Math.ceil(player.hp))}`, bx, by - 6);
-  ctx.fillText(`Score: ${score}`, bx, by + bh + 20);
-  ctx.fillText(`Wave: ${wave}`, bx, by + bh + 40);
-  ctx.fillText(`Enemies: ${enemies.length}`, bx, by + bh + 60);
+  ctx.textAlign = 'left';
+  ctx.fillText(`SCORE ${score}`, 20, 30);
+  ctx.textAlign = 'center';
+  ctx.fillText(`HI-SCORE ${hiScore}`, W / 2, 30);
+
+  // lives as little ships
+  ctx.textAlign = 'right';
+  for (let i = 0; i < player.lives; i++) {
+    const lx = W - 20 - i * 30;
+    ctx.fillStyle = '#3dff73';
+    ctx.beginPath();
+    ctx.moveTo(lx, 22);
+    ctx.lineTo(lx + 5, 32);
+    ctx.lineTo(lx + 14, 36);
+    ctx.lineTo(lx + 9, 40);
+    ctx.lineTo(lx, 38);
+    ctx.lineTo(lx - 9, 40);
+    ctx.lineTo(lx - 14, 36);
+    ctx.lineTo(lx - 5, 32);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  if (waveTimer > 0 && !gameOver) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 42px monospace';
+    ctx.fillText(banner, W / 2, H / 2);
+    ctx.font = '16px monospace';
+    ctx.fillText('Get ready...', W / 2, H / 2 + 30);
+  }
 
   if (gameOver) {
     ctx.fillStyle = '#000a';
-    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
-    ctx.fillStyle = '#ff5252';
-    ctx.font = 'bold 64px monospace';
+    ctx.fillRect(0, 0, W, H);
     ctx.textAlign = 'center';
-    ctx.fillText('GAME OVER', WORLD_W / 2, WORLD_H / 2 - 30);
+    ctx.fillStyle = '#ff5252';
+    ctx.font = 'bold 56px monospace';
+    ctx.fillText('GAME OVER', W / 2, H / 2 - 30);
     ctx.fillStyle = '#fff';
-    ctx.font = '24px monospace';
-    ctx.fillText(`Score: ${score}   Wave: ${wave}`, WORLD_W / 2, WORLD_H / 2 + 15);
-    ctx.fillText('Press R to restart', WORLD_W / 2, WORLD_H / 2 + 55);
-    ctx.textAlign = 'left';
+    ctx.font = '22px monospace';
+    ctx.fillText(`Score: ${score}   Wave: ${wave}`, W / 2, H / 2 + 15);
+    ctx.fillText(`Hi-score: ${hiScore}`, W / 2, H / 2 + 45);
+    ctx.fillText('Press R to play again', W / 2, H / 2 + 85);
   }
 }
 
 let last = performance.now();
+let elapsed = 0;
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  elapsed += dt;
 
-  update(dt);
-
-  ctx.save();
-  // screen shake
-  if (shake > 0) {
-    ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
-  }
-  ctx.translate(offsetX, offsetY);
-  ctx.scale(scale, scale);
-
-  drawWorld();
-  drawHUD();
-
-  ctx.restore();
+  update(dt, elapsed);
+  draw(elapsed);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
