@@ -50,10 +50,20 @@ export class Player {
     this.cooldown -= dt;
   }
 
-  tryFire(bullets) {
+  tryFire(bullets, spread = false) {
     if (!this.alive || this.cooldown > 0) return;
     this.cooldown = this.fireRate;
-    bullets.push(new Bullet(this.x, this.y - this.shipH / 2 - 10, 0, -560, 'player', '#7df9ff'));
+    const noseY = this.y - this.shipH / 2 - 10;
+    if (spread) {
+      for (const a of [-0.28, 0, 0.28]) {
+        bullets.push(new Bullet(
+          this.x + Math.sin(a) * 14, noseY,
+          Math.sin(a) * 560, -Math.cos(a) * 560, 'player', '#7df9ff'
+        ));
+      }
+    } else {
+      bullets.push(new Bullet(this.x, noseY, 0, -560, 'player', '#7df9ff'));
+    }
   }
 
   hit() {
@@ -100,6 +110,7 @@ const ROWS = 5;
 const ALIEN_W = 30;
 const ALIEN_H = 18;
 const POINTS = { squid: 30, crab: 20, octopus: 10 };
+const COLORS = { squid: '#ff6ec7', crab: '#4dd0e1', octopus: '#ffb74d' };
 
 export class AlienSwarm {
   constructor(worldW, wave) {
@@ -117,7 +128,7 @@ export class AlienSwarm {
     this.dir = 1;
     this.total = COLS * ROWS;
     this.alive = this.total;
-    this.speed = 22 + this.wave * 8;
+    this.speed = 11 + this.wave * 4;
     this.fireTimer = 1.2;
     this.shots = []; // bullets queued this frame
 
@@ -128,6 +139,7 @@ export class AlienSwarm {
           c, r, type,
           alive: true,
           points: POINTS[type],
+          color: COLORS[type],
           x: this.marginX + c * this.spacingX,
           y: this.topY + r * this.spacingY,
         });
@@ -216,9 +228,9 @@ export class AlienSwarm {
       ctx.translate(a.x, a.y);
       const s = a.type === 'squid' ? 1.1 : a.type === 'crab' ? 1.25 : 1.3;
       ctx.scale(s, s);
-      if (a.type === 'squid') drawSquid(ctx, frame);
-      else if (a.type === 'crab') drawCrab(ctx, frame);
-      else drawOctopus(ctx, frame);
+      if (a.type === 'squid') drawSquid(ctx, frame, a.color);
+      else if (a.type === 'crab') drawCrab(ctx, frame, a.color);
+      else drawOctopus(ctx, frame, a.color);
       ctx.restore();
     }
   }
@@ -230,8 +242,8 @@ function drawEyes(ctx, y) {
   ctx.fillRect(2, y, 4, 4);
 }
 
-function drawSquid(ctx, frame) {
-  ctx.fillStyle = '#7CFC00';
+function drawSquid(ctx, frame, color) {
+  ctx.fillStyle = color;
   // body: pointed top, rounded bottom
   ctx.beginPath();
   ctx.moveTo(0, -11);
@@ -242,7 +254,7 @@ function drawSquid(ctx, frame) {
   ctx.fill();
   drawEyes(ctx, -2);
   // tentacles
-  ctx.strokeStyle = '#7CFC00';
+  ctx.strokeStyle = color;
   ctx.lineWidth = 2;
   const wig = frame === 0 ? 2 : -2;
   ctx.beginPath();
@@ -252,8 +264,8 @@ function drawSquid(ctx, frame) {
   ctx.stroke();
 }
 
-function drawCrab(ctx, frame) {
-  ctx.fillStyle = '#7CFC00';
+function drawCrab(ctx, frame, color) {
+  ctx.fillStyle = color;
   // body
   ctx.beginPath();
   ctx.roundRect(-11, -6, 22, 11, 4);
@@ -266,7 +278,7 @@ function drawCrab(ctx, frame) {
   ctx.fill();
   drawEyes(ctx, -3);
   // legs
-  ctx.strokeStyle = '#7CFC00';
+  ctx.strokeStyle = color;
   ctx.lineWidth = 2;
   const step = frame === 0 ? 2 : -2;
   ctx.beginPath();
@@ -277,8 +289,8 @@ function drawCrab(ctx, frame) {
   ctx.stroke();
 }
 
-function drawOctopus(ctx, frame) {
-  ctx.fillStyle = '#7CFC00';
+function drawOctopus(ctx, frame, color) {
+  ctx.fillStyle = color;
   // dome
   ctx.beginPath();
   ctx.arc(0, -1, 10, Math.PI, 0);
@@ -288,7 +300,7 @@ function drawOctopus(ctx, frame) {
   ctx.fill();
   drawEyes(ctx, -3);
   // tentacles
-  ctx.strokeStyle = '#7CFC00';
+  ctx.strokeStyle = color;
   ctx.lineWidth = 2.5;
   const wig = frame === 0 ? 3 : -3;
   ctx.beginPath();
@@ -366,5 +378,50 @@ export class Shield {
         }
       }
     }
+  }
+}
+
+// ---- Power-up drops ----
+
+export const POWERUPS = {
+  rapid:  { color: '#4dd0e1', label: 'R', name: 'RAPID FIRE' },
+  spread: { color: '#ff6ec7', label: 'S', name: 'SPREAD SHOT' },
+  life:   { color: '#7CFC00', label: '+', name: '1UP' },
+};
+
+export class PowerUp {
+  constructor(x, y, type) {
+    this.x = x; this.y = y;
+    this.type = type;
+    this.def = POWERUPS[type];
+    this.vy = 55;
+    this.dead = false;
+    this.bob = Math.random() * Math.PI * 2;
+  }
+
+  update(dt, groundY) {
+    this.y += this.vy * dt;
+    this.bob += dt * 4;
+    if (this.y > groundY - 40) this.dead = true;
+  }
+
+  draw(ctx, time) {
+    const pulse = 1 + Math.sin(this.bob) * 0.12;
+    const size = 26 * pulse;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+
+    ctx.fillStyle = '#000a';
+    ctx.fillRect(-size / 2 - 2, -size / 2 - 2, size + 4, size + 4);
+    ctx.fillStyle = this.def.color;
+    ctx.fillRect(-size / 2, -size / 2, size, size);
+
+    ctx.fillStyle = '#05060a';
+    ctx.font = 'bold 16px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(this.def.label, 0, 1);
+
+    ctx.restore();
   }
 }

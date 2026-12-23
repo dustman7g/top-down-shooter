@@ -1,5 +1,5 @@
 import { Input } from './input.js';
-import { Bullet, Player, AlienSwarm, Shield } from './entities.js';
+import { Bullet, Player, AlienSwarm, Shield, PowerUp, POWERUPS } from './entities.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -14,8 +14,9 @@ resize();
 
 const input = new Input();
 
-let player, swarm, shields, pBullets, eBullets, particles, stars;
+let player, swarm, shields, pBullets, eBullets, particles, stars, drops;
 let score, wave, hiScore, gameOver, waveTimer, banner;
+let effects; // { rapid: secondsLeft, spread: secondsLeft }
 
 hiScore = parseInt(localStorage.getItem('si-hiscore') || '0', 10);
 
@@ -26,6 +27,8 @@ function reset() {
   shields = [0.18, 0.38, 0.62, 0.82].map((f) => new Shield(W * f - 60, H * 0.68));
   pBullets = [];
   eBullets = [];
+  drops = [];
+  effects = { rapid: 0, spread: 0 };
   particles = [];
   score = 0;
   gameOver = false;
@@ -73,6 +76,25 @@ function shieldHit(b) {
   }
 }
 
+const DROP_CHANCE = 0.16;
+
+function maybeDrop(x, y) {
+  if (Math.random() > DROP_CHANCE) return;
+  const roll = Math.random();
+  const type = roll < 0.42 ? 'rapid' : roll < 0.84 ? 'spread' : 'life';
+  drops.push(new PowerUp(x, y, type));
+}
+
+function collectPowerUp(type) {
+  if (type === 'life') {
+    player.lives = Math.min(5, player.lives + 1);
+    burst(player.x, player.y, POWERUPS.life.color, 20);
+  } else {
+    effects[type] = 10; // seconds
+    burst(player.x, player.y, POWERUPS[type].color, 20);
+  }
+}
+
 function loseLife() {
   player.hit();
   burst(player.x, player.y, '#3dff73', 24);
@@ -108,7 +130,24 @@ function update(dt, time) {
   }
 
   player.update(dt, input);
-  if (input.shooting()) player.tryFire(pBullets);
+
+  // Power-up timers
+  effects.rapid = Math.max(0, effects.rapid - dt);
+  effects.spread = Math.max(0, effects.spread - dt);
+  player.fireRate = effects.rapid > 0 ? 0.12 : 0.32;
+
+  if (input.shooting()) player.tryFire(pBullets, effects.spread > 0);
+
+  // Drops drift down and get collected on contact
+  for (const d of drops) {
+    d.update(dt, H);
+    if (!d.dead && player.alive &&
+        Math.abs(d.x - player.x) < 24 && Math.abs(d.y - player.y) < 22) {
+      d.dead = true;
+      collectPowerUp(d.type);
+    }
+  }
+  drops = drops.filter((d) => !d.dead);
 
   swarm.update(dt);
   for (const b of swarm.shots) eBullets.push(b);
@@ -127,7 +166,8 @@ function update(dt, time) {
       b.dead = true;
       swarm.kill(a);
       score += a.points;
-      burst(b.x, b.y, '#7CFC00', 8);
+      burst(b.x, b.y, a.color, 8);
+      maybeDrop(a.x, a.y);
     }
   }
 
@@ -202,6 +242,7 @@ function draw(time) {
 
   for (const s of shields) s.draw(ctx);
   swarm.draw(ctx, time);
+  for (const d of drops) d.draw(ctx, time);
   for (const b of pBullets) b.draw(ctx);
   for (const b of eBullets) { b.color = '#ff5252'; b.draw(ctx); }
   player.draw(ctx, time);
@@ -242,6 +283,18 @@ function drawHUD(time) {
     ctx.lineTo(lx - 5, 32);
     ctx.closePath();
     ctx.fill();
+  }
+
+  // Active power-up timers
+  ctx.textAlign = 'left';
+  let py = H - 45;
+  for (const key of ['rapid', 'spread']) {
+    if (effects[key] > 0) {
+      ctx.fillStyle = POWERUPS[key].color;
+      ctx.font = '14px monospace';
+      ctx.fillText(`${POWERUPS[key].name} ${effects[key].toFixed(0)}s`, 20, py);
+      py -= 18;
+    }
   }
 
   if (waveTimer > 0 && !gameOver) {
